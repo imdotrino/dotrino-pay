@@ -22,15 +22,39 @@ const ORDER_ID = /^[A-Z0-9]{6,40}$/
 const SUB_ID = /^I-[A-Z0-9]{6,40}$/
 const CAPTURE_ID = /^[A-Z0-9]{6,40}$/
 
+/**
+ * La respuesta JSON de la API de PayPal. Es `any` a propósito: cada endpoint devuelve una
+ * forma distinta y aquí solo se leen unos pocos campos, con `?.`, de cada una.
+ * @typedef {any} PayPalJson
+ */
+
+/**
+ * @typedef {object} PayPalOptions
+ * @property {string} clientId
+ * @property {string} secret
+ * @property {boolean} [live]          producción; por defecto el sandbox
+ * @property {typeof globalThis.fetch} [fetch]
+ */
+
+/**
+ * @param {PayPalOptions} opts
+ */
 export function paypalClient ({ clientId, secret, live = false, fetch = globalThis.fetch }) {
   if (!clientId || !secret) throw new PayError('provider-error', 'paypal: clientId and secret are required')
   const base = live ? BASES.live : BASES.sandbox
+  /** @type {{ value: string, until: number } | null} */
   let token = null
 
+  /**
+   * @param {string} path
+   * @param {{ method?: string, body?: string | object }} [opts]
+   * @returns {Promise<PayPalJson>}
+   */
   async function call (path, { method = 'GET', body } = {}) {
     const headers = { 'content-type': 'application/json', authorization: `Bearer ${await accessToken()}` }
     const res = await fetch(base + path, { method, headers, body: typeof body === 'string' ? body : body ? JSON.stringify(body) : undefined })
     const text = await res.text()
+    /** @type {PayPalJson} */
     let data = null
     try { data = text ? JSON.parse(text) : null } catch (_) { data = { raw: text } }
     if (!res.ok) {
@@ -46,16 +70,19 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
     return data
   }
 
+  /** @returns {Promise<string>} */
   async function accessToken () {
     if (token && token.until > Date.now()) return token.value
     const auth = 'Basic ' + Buffer.from(`${clientId}:${secret}`).toString('base64')
     const res = await fetch(base + '/v1/oauth2/token', { method: 'POST', headers: { authorization: auth, 'content-type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials' })
+    /** @type {PayPalJson} */
     const data = await res.json().catch(() => null)
     if (!res.ok || !data?.access_token) throw new PayError('provider-error', `paypal token: ${res.status}`, { status: res.status })
     token = { value: data.access_token, until: Date.now() + Math.max(0, (data.expires_in - 60) * 1000) }
     return token.value
   }
 
+  /** @param {RegExp} re @param {unknown} id @param {string} what */
   const check = (re, id, what) => { if (!re.test(String(id || ''))) throw new PayError('bad-id', `paypal: bad ${what} id`) }
 
   return {
@@ -64,7 +91,11 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
 
     // ---- pago suelto ----------------------------------------------------------------
 
-    /** @returns {Promise<{ id:string, approveUrl:string }>} */
+    /**
+     * @param {{ subtotal: string, tax: string, total: string, description: string, customId: string, returnUrl: string, cancelUrl: string }} order
+     *   importes como los da `priceWithTax`
+     * @returns {Promise<{ id:string, approveUrl:string }>}
+     */
     async createOrder ({ subtotal, tax, total, description, customId, returnUrl, cancelUrl }) {
       const data = await call('/v2/checkout/orders', {
         method: 'POST',
@@ -78,12 +109,15 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
           payment_source: { paypal: { experience_context: { return_url: returnUrl, cancel_url: cancelUrl, user_action: 'PAY_NOW', shipping_preference: 'NO_SHIPPING' } } }
         }
       })
-      const approveUrl = (data.links || []).find((l) => l.rel === 'payer-action' || l.rel === 'approve')?.href
+      const approveUrl = (data.links || []).find((/** @type {{ rel: string, href: string }} */ l) => l.rel === 'payer-action' || l.rel === 'approve')?.href
       if (!data.id || !approveUrl) throw new PayError('provider-error', 'paypal: order without approval link')
       return { id: data.id, approveUrl }
     },
 
-    /** @returns {Promise<{ status:string, customId:string|null, amount:string|null }>} */
+    /**
+     * @param {string} id
+     * @returns {Promise<{ status:string, customId:string|null, amount:string|null }>}
+     */
     async captureOrder (id) {
       check(ORDER_ID, id, 'order')
       const data = await call(`/v2/checkout/orders/${id}/capture`, { method: 'POST', body: '{}' })
@@ -94,7 +128,10 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
 
     // ---- suscripción ----------------------------------------------------------------
 
-    /** @returns {Promise<{ id:string, approveUrl:string }>} */
+    /**
+     * @param {{ planId: string, customId: string, returnUrl: string, cancelUrl: string, brand?: string }} sub
+     * @returns {Promise<{ id:string, approveUrl:string }>}
+     */
     async createSubscription ({ planId, customId, returnUrl, cancelUrl, brand = 'Dotrino' }) {
       const data = await call('/v1/billing/subscriptions', {
         method: 'POST',
@@ -104,7 +141,7 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
           application_context: { brand_name: brand, user_action: 'SUBSCRIBE_NOW', shipping_preference: 'NO_SHIPPING', return_url: returnUrl, cancel_url: cancelUrl }
         }
       })
-      const approveUrl = (data.links || []).find((l) => l.rel === 'approve')?.href
+      const approveUrl = (data.links || []).find((/** @type {{ rel: string, href: string }} */ l) => l.rel === 'approve')?.href
       if (!data.id || !approveUrl) throw new PayError('provider-error', 'paypal: subscription without approval link')
       return { id: data.id, approveUrl }
     },
@@ -112,7 +149,8 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
     /**
      * Lo que importa de una suscripción. `paidThrough` es hasta cuándo está pagada: el próximo
      * cobro mientras está activa. Cancelada, PayPal ya no lo da, y vale el que se guardó antes.
-     * @returns {Promise<{ id, status, planId, customId, paidThrough:number|null }>}
+     * @param {string} id
+     * @returns {Promise<{ id:string, status:string, planId:string, customId:string|null, paidThrough:number|null }>}
      */
     async getSubscription (id) {
       check(SUB_ID, id, 'subscription')
@@ -121,6 +159,11 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
       return { id: d.id, status: d.status, planId: d.plan_id, customId: d.custom_id ?? null, paidThrough: Number.isFinite(next) ? next : null }
     },
 
+    /**
+     * @param {string} id
+     * @param {string} [reason]
+     * @returns {Promise<void>}
+     */
     async cancelSubscription (id, reason = 'cancelled by the account') {
       check(SUB_ID, id, 'subscription')
       await call(`/v1/billing/subscriptions/${id}/cancel`, { method: 'POST', body: { reason } })
@@ -130,16 +173,23 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
      * Lo que se le ha cobrado a una suscripción entre dos fechas (ms). `id` es el del cobro, el
      * que se devuelve con `refundCapture`. PayPal apunta el primer cobro unos minutos después
      * de aprobar: una lista vacía justo al aprobar no quiere decir que no se vaya a cobrar.
+     * @param {string} id
+     * @param {{ since: number, until: number }} range
      * @returns {Promise<Array<{ id:string, status:string, amount:string|null, time:number }>>}
      */
     async subscriptionPayments (id, { since, until }) {
       check(SUB_ID, id, 'subscription')
       const q = `start_time=${new Date(since).toISOString()}&end_time=${new Date(until).toISOString()}`
       const d = await call(`/v1/billing/subscriptions/${id}/transactions?${q}`)
-      return (d.transactions || []).map((t) => ({ id: t.id, status: t.status, amount: t.amount_with_breakdown?.gross_amount?.value ?? null, time: Date.parse(t.time) }))
+      return (d.transactions || []).map((/** @type {PayPalJson} */ t) => ({ id: t.id, status: t.status, amount: t.amount_with_breakdown?.gross_amount?.value ?? null, time: Date.parse(t.time) }))
     },
 
-    /** Devuelve un cobro entero. @returns {Promise<{ id:string, status:string }>} */
+    /**
+     * Devuelve un cobro entero.
+     * @param {string} captureId
+     * @param {{ note?: string }} [opts]
+     * @returns {Promise<{ id:string, status:string }>}
+     */
     async refundCapture (captureId, { note } = {}) {
       check(CAPTURE_ID, captureId, 'capture')
       const d = await call(`/v2/payments/captures/${captureId}/refund`, { method: 'POST', body: note ? { note_to_payer: note } : '{}' })
@@ -149,8 +199,11 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
     /**
      * ¿Este webhook lo mandó PayPal? Lo dice PayPal (`verify-webhook-signature`), con las
      * cabeceras de la petición y el cuerpo tal cual llegó.
+     * @param {{ headers: Record<string, string | string[] | undefined>, event: unknown, webhookId: string }} req
+     * @returns {Promise<boolean>}
      */
     async verifyWebhook ({ headers, event, webhookId }) {
+      /** @param {string} k */
       const h = (k) => headers[k] || headers[k.toLowerCase()]
       const d = await call('/v1/notifications/verify-webhook-signature', {
         method: 'POST',
@@ -169,11 +222,19 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
 
     // ---- alta, una vez por entorno ----------------------------------------------------
 
+    /**
+     * @param {{ name: string, description: string }} product
+     * @returns {Promise<PayPalJson>}
+     */
     async createProduct ({ name, description }) {
       return call('/v1/catalogs/products', { method: 'POST', body: { name, description, type: 'SERVICE', category: 'SOFTWARE' } })
     },
 
-    /** Un plan mensual de `price` (sin impuestos) con `taxPercent` encima. */
+    /**
+     * Un plan mensual de `price` (sin impuestos) con `taxPercent` encima.
+     * @param {{ productId: string, name: string, price: string, taxPercent: number }} plan
+     * @returns {Promise<PayPalJson>}
+     */
     async createPlan ({ productId, name, price, taxPercent }) {
       return call('/v1/billing/plans', {
         method: 'POST',
@@ -187,10 +248,15 @@ export function paypalClient ({ clientId, secret, live = false, fetch = globalTh
       })
     },
 
+    /**
+     * @param {{ url: string, eventTypes: string[] }} webhook
+     * @returns {Promise<PayPalJson>}
+     */
     async createWebhook ({ url, eventTypes }) {
       return call('/v1/notifications/webhooks', { method: 'POST', body: { url, event_types: eventTypes.map((name) => ({ name })) } })
     },
 
+    /** @returns {Promise<PayPalJson[]>} */
     async listWebhooks () { return (await call('/v1/notifications/webhooks')).webhooks || [] }
   }
 }

@@ -9,7 +9,15 @@
  *   bad-id              un identificador con una forma que el proveedor no da
  *   bad-price           un precio que no se puede cobrar
  */
+
+/** @typedef {'payment-declined'|'provider-not-found'|'provider-error'|'bad-id'|'bad-price'} PayErrorCode */
+
 export class PayError extends Error {
+  /**
+   * @param {PayErrorCode} code
+   * @param {string} message
+   * @param {Record<string, unknown>} [extra]  datos del proveedor (`issue`, `status`…)
+   */
   constructor (code, message, extra = {}) {
     super(message)
     this.code = code

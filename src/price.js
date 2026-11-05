@@ -8,6 +8,10 @@
  */
 import { PayError } from './errors.js'
 
+/**
+ * @param {{ unitCents: number, quantity?: number, taxPercent: number }} opts
+ * @returns {{ subtotal: string, tax: string, total: string }}
+ */
 export function priceWithTax ({ unitCents, quantity = 1, taxPercent }) {
   if (!Number.isInteger(unitCents) || unitCents < 0) throw new PayError('bad-price', 'unitCents must be a non-negative integer')
   if (!Number.isInteger(quantity) || quantity < 1) throw new PayError('bad-price', 'quantity must be a positive integer')
@@ -17,6 +21,7 @@ export function priceWithTax ({ unitCents, quantity = 1, taxPercent }) {
   return { subtotal: usd(subtotal), tax: usd(tax), total: usd(subtotal + tax) }
 }
 
+/** @param {number} cents */
 const usd = (cents) => (cents / 100).toFixed(2)
 
 export default { priceWithTax }

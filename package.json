@@ -1,6 +1,6 @@
 {
   "name": "@dotrino/pay",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Cobros del ecosistema Dotrino: un cliente por proveedor (PayPal hoy) y el precio con impuestos, para que cada servicio que cobra no escriba el suyo.",
   "license": "MIT",
   "type": "module",
@@ -15,6 +15,7 @@
     "README.md"
   ],
   "scripts": {
+    "type-check": "tsc --noEmit",
     "test": "node --test test/*.test.mjs"
   },
   "engines": {
@@ -28,5 +29,9 @@
     "dotrino",
     "payments",
     "paypal"
-  ]
+  ],
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "typescript": "5.9.3"
+  }
 }
